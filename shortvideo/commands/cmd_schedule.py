@@ -63,10 +63,22 @@ def schedule(ctx, script_id, pub_date, pub_time, platforms, reminder, reminder_h
                         mark = f" [BELL]{hours}h后"
             except ValueError:
                 pass
+            review = ws.get_review(s.script_id)
+            if review:
+                total = len(review.items)
+                ok = sum(1 for i in review.items if i.status == "approved")
+                review_info = f"{ok}/{total}"
+                if review.is_fully_approved():
+                    review_info += " [OK]"
+                else:
+                    pending = ",".join(review.pending_items())
+                    review_info += f" [WARN 缺:{pending}]"
+            else:
+                review_info = "0/6 [WARN 未复核]"
             data.append([
-                s.publish_date, s.publish_time, title, plats, s.status + mark
+                s.publish_date, s.publish_time, title, plats, s.status + mark, review_info
             ])
-        click.echo(get_table(data, ["日期", "时间", "脚本", "平台", "状态"]))
+        click.echo(get_table(data, ["日期", "时间", "脚本", "平台", "状态", "复核"]))
         return
 
     if not script_id:

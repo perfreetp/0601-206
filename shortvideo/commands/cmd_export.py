@@ -68,9 +68,11 @@ def _filter_scripts(ws, account=None, column=None, date_from=None, date_to=None,
               type=click.Choice(["json", "csv", "md"]),
               help="输出格式 (json/csv/md)")
 @click.option("--topic-count", type=int, default=10, help="选题推荐数量")
+@click.option("--strict/--no-strict", default=False,
+              help="严格模式：发布包复核未完成时只导出待处理清单，不生成正式包")
 @click.pass_context
 def export(ctx, export_type, script_id, output, account, column, date_from,
-            date_to, use_publish_date, fmt, topic_count):
+            date_to, use_publish_date, fmt, topic_count, strict):
     """输出发布包、复盘表和下期选题（支持按账号/栏目/日期过滤）"""
     ws: Workspace = ctx.obj["workspace"]
 
@@ -89,7 +91,7 @@ def export(ctx, export_type, script_id, output, account, column, date_from,
 
     if export_type in ("package", "all"):
         if script_id:
-            _export_package(ws, script_id, out_dir, timestamp)
+            _export_package(ws, script_id, out_dir, timestamp, strict=strict)
         else:
             scripts = _filter_scripts(ws, account=account, column=column,
                                        date_from=date_from, date_to=date_to,
@@ -99,7 +101,7 @@ def export(ctx, export_type, script_id, output, account, column, date_from,
             else:
                 echo_info(f"找到 {len(scripts)} 个脚本匹配条件，批量导出发布包")
                 for s in scripts:
-                    _export_package(ws, s.id, out_dir, timestamp)
+                    _export_package(ws, s.id, out_dir, timestamp, strict=strict)
 
     if export_type in ("review", "all"):
         _export_review(ws, out_dir, timestamp, fmt, account, column, date_from, date_to,
@@ -130,10 +132,45 @@ def _truncate(text: str, max_len: int) -> str:
     return text if len(text) <= max_len else text[:max_len - 3] + "..."
 
 
-def _export_package(ws: Workspace, script_id: str, out_dir: Path, ts: str):
+def _export_package(ws: Workspace, script_id: str, out_dir: Path, ts: str, strict: bool = False):
     script = ws.get_script(script_id)
     if script is None:
         echo_error(f"脚本不存在: {script_id}")
+        return
+
+    review = ws.get_review(script_id)
+    review_done = review.is_fully_approved() if review else False
+
+    # 严格模式：未通过复核只导出待处理清单
+    if strict and not review_done:
+        pending = review.pending_items() if review else ["全部6项"]
+        pending_dir = out_dir / f"pending_{script_id}_{ts}"
+        pending_dir.mkdir(parents=True, exist_ok=True)
+        lines = ["# 待处理清单（严格模式：复核未完成，正式包未生成）\n"]
+        lines.append(f"脚本: {script.title} ({script.id})\n")
+        lines.append(f"栏目: {script.column}\n")
+        lines.append(f"导出时间: {datetime.now().strftime('%Y-%m-%d %H:%M')}\n")
+        lines.append(f"待处理项（{len(pending)}）: {', '.join(pending)}\n\n")
+        lines.append("## 逐项状态\n\n")
+        if review:
+            status_map = {"approved": "[OK] 通过", "rejected": "[ERROR] 驳回", "pending": "[WARN] 待处理"}
+            for it in review.items:
+                lines.append(f"- **{it.name}**: {status_map.get(it.status, it.status)}")
+                if it.comment:
+                    lines.append(f"  - 备注: {it.comment}")
+                if it.reviewer:
+                    lines.append(f"  - 审核人: {it.reviewer}")
+        else:
+            lines.append("- 尚未开始复核，请使用 sv review approve -s <脚本ID> -i all")
+        lines.append("\n## 下一步建议\n")
+        lines.append("```bash\n")
+        lines.append(f"sv review show -s {script_id}        # 查看复核进度\n")
+        lines.append(f"sv review approve -s {script_id} -i all  # 一键全部通过\n")
+        lines.append(f"sv export -t package -s {script_id} --strict  # 通过后重新导出正式包\n")
+        lines.append("```\n")
+        (pending_dir / "TODO.md").write_text("\n".join(lines), encoding="utf-8")
+        echo_warning(f"[{script_id}] 严格模式：复核未完成，待处理 {len(pending)} 项，仅导出 TODO.md -> {pending_dir}")
+        echo_info(f"待处理项: {', '.join(pending)}")
         return
 
     pkg_dir = out_dir / f"package_{script_id}_{ts}"
@@ -493,29 +530,27 @@ def _export_review(ws: Workspace, out_dir: Path, ts: str, fmt: str,
 
 def _generate_topics_from_history(ws, count, column=None, account=None,
                                   date_from=None, date_to=None, use_publish_date=False):
-    """根据历史内容稳定生成指定数量的选题，关键词再多也不崩溃，支持日期过滤，大数量也能补满。"""
+    """根据历史内容稳定生成指定数量的选题，关键词再多也不崩溃，支持日期过滤，大数量也能补满。
+    严格模式：若指定了日期过滤但范围内无脚本，则只用通用模板生成，不得退回范围外脚本。"""
     scripts = _filter_scripts(ws, account=account, column=column,
                               date_from=date_from, date_to=date_to,
                               use_publish_date=use_publish_date)
-    if not scripts:
-        scripts = ws.list_scripts()
-        if column:
-            scripts = [s for s in scripts if s.column == column]
-        if account:
-            scripts = [s for s in scripts if
-                       ws.get_column(s.column) and ws.get_column(s.column).account == account]
 
-    all_text = " ".join(s.title + " " + s.summary + " " + s.content[:500] for s in scripts)
+    if scripts:
+        all_text = " ".join(s.title + " " + s.summary + " " + s.content[:500] for s in scripts)
+        try:
+            kws_full = extract_keywords(all_text, top_k=max(count * 5, 50))
+        except Exception:
+            kws_full = []
+        base_kws = kws_full[:max(count * 3, 20)] if kws_full else []
+    else:
+        base_kws = []
 
-    try:
-        kws_full = extract_keywords(all_text, top_k=max(count * 5, 50))
-    except Exception:
-        kws_full = []
-
-    base_kws = kws_full[:max(count * 3, 20)] if kws_full else [
-        "知识分享", "入门教程", "实用技巧", "案例解析", "深度解读",
-        "避坑指南", "效率提升", "学习方法", "行业洞察", "经验总结"
-    ]
+    if not base_kws:
+        base_kws = [
+            "知识分享", "入门教程", "实用技巧", "案例解析", "深度解读",
+            "避坑指南", "效率提升", "学习方法", "行业洞察", "经验总结"
+        ]
 
     templates = [
         "{}入门指南", "{}深度解析", "{}常见误区",
@@ -623,7 +658,7 @@ def _export_topics(ws: Workspace, out_dir: Path, ts: str, fmt: str,
                    count: int, column=None, account=None,
                    date_from=None, date_to=None, use_publish_date=False):
     existing = ws.list_topics(status="pending")
-    # 按创建/发布日期过滤现有选题
+    # 按创建/发布日期严格过滤现有选题：有过滤条件时范围外一律丢弃
     if date_from or date_to:
         filtered = []
         effective_to = _inclusive_date_to(date_to) if date_to else None
@@ -634,8 +669,7 @@ def _export_topics(ws: Workspace, out_dir: Path, ts: str, fmt: str,
             if effective_to and ref >= effective_to:
                 continue
             filtered.append(t)
-        if filtered:
-            existing = filtered
+        existing = filtered
 
     if len(existing) < count:
         need = count - len(existing)

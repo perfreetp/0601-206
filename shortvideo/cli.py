@@ -16,6 +16,8 @@ from .commands.cmd_export import export
 from .commands.cmd_workflow import workflow
 from .commands.cmd_review import review, approve
 from .commands.cmd_dashboard import dashboard, board
+from .commands.cmd_calendar import calendar
+from .commands.cmd_platform import platform
 
 
 def _setup_encoding():
@@ -60,6 +62,8 @@ cli.add_command(review)
 cli.add_command(approve)
 cli.add_command(dashboard)
 cli.add_command(dashboard, name="board")
+cli.add_command(calendar)
+cli.add_command(platform)
 
 
 def main():

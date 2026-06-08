@@ -40,7 +40,8 @@ def _script_status(ws: Workspace, script):
     return status, flags
 
 
-def _aggregate(ws: Workspace, account=None, column=None, days=None):
+def _aggregate(ws: Workspace, account=None, column=None, days=None,
+               date_from=None, date_to=None):
     scripts = ws.list_scripts(column=column)
     if account:
         scripts = [s for s in scripts if
@@ -55,6 +56,15 @@ def _aggregate(ws: Workspace, account=None, column=None, days=None):
     cutoff = None
     if days:
         cutoff = datetime.now() + timedelta(days=days)
+    from_dt = None
+    to_dt = None
+    try:
+        if date_from:
+            from_dt = datetime.strptime(date_from, "%Y-%m-%d").date()
+        if date_to:
+            to_dt = datetime.strptime(date_to, "%Y-%m-%d").date()
+    except Exception:
+        pass
 
     for s in scripts:
         status, flags = _script_status(ws, s)
@@ -65,17 +75,29 @@ def _aggregate(ws: Workspace, account=None, column=None, days=None):
                 flag_counts[f] += 1
         sched = ws.get_schedule(s.id)
         pub_dt = None
+        pub_date_only = None
         if sched and sched.publish_date and sched.publish_time:
             try:
                 pub_dt = datetime.fromisoformat(f"{sched.publish_date}T{sched.publish_time}")
+                pub_date_only = pub_dt.date()
             except Exception:
                 try:
                     pub_dt = datetime.strptime(sched.publish_date, "%Y-%m-%d")
+                    pub_date_only = pub_dt.date()
                 except Exception:
                     pub_dt = None
+        elif sched and sched.publish_date:
+            try:
+                pub_date_only = datetime.strptime(sched.publish_date, "%Y-%m-%d").date()
+            except Exception:
+                pass
         in_window = True
         if cutoff and pub_dt:
             in_window = pub_dt <= cutoff
+        if from_dt and pub_date_only and pub_date_only < from_dt:
+            in_window = False
+        if to_dt and pub_date_only and pub_date_only > to_dt:
+            in_window = False
         per_script_info.append({
             "script": s, "status": status, "flags": flags,
             "sched": sched, "pub_dt": pub_dt, "in_window": in_window
@@ -86,20 +108,30 @@ def _aggregate(ws: Workspace, account=None, column=None, days=None):
 @click.command(help="栏目运营看板：状态汇总、缺项告警、近期排期")
 @click.option("--account", "-a", default=None, help="按账号过滤")
 @click.option("--column", "-c", default=None, help="按栏目过滤")
-@click.option("--days", "-d", default=7, type=int,
-              help="显示未来 N 天内要发的内容（默认 7 天）")
+@click.option("--days", "-d", default=None, type=int,
+              help="显示未来 N 天内要发的内容（默认 7 天，--from/--to 优先级更高）")
+@click.option("--from", "date_from", default=None, help="起始日期 (YYYY-MM-DD / today / +Nd)")
+@click.option("--to", "date_to", default=None, help="结束日期 (YYYY-MM-DD / today / +Nd，含当天)")
 @click.option("--summary-only", is_flag=True, help="只显示汇总，不列脚本明细")
 @click.pass_context
-def dashboard(ctx, account, column, days, summary_only):
+def dashboard(ctx, account, column, days, date_from, date_to, summary_only):
     ws: Workspace = ctx.obj["workspace"]
     try:
         ws._ensure_init()
-    except RuntimeError as e:
+        if date_from:
+            date_from = parse_date(date_from)
+        if date_to:
+            date_to = parse_date(date_to)
+        if not date_from and not date_to:
+            if days is None:
+                days = 7
+    except (RuntimeError, ValueError) as e:
         echo_error(str(e))
         return
 
     buckets, flag_counts, info_list = _aggregate(
-        ws, account=account, column=column, days=days
+        ws, account=account, column=column, days=days,
+        date_from=date_from, date_to=date_to
     )
 
     filter_label = []
@@ -107,6 +139,10 @@ def dashboard(ctx, account, column, days, summary_only):
         filter_label.append(f"账号={account}")
     if column:
         filter_label.append(f"栏目={column}")
+    if date_from or date_to:
+        filter_label.append(f"日期={date_from or '不限'}~{date_to or '不限'}")
+    elif days is not None:
+        filter_label.append(f"未来{days}天")
     header = "栏目运营看板"
     if filter_label:
         header += "（" + "  ".join(filter_label) + "）"
@@ -171,9 +207,12 @@ def dashboard(ctx, account, column, days, summary_only):
 @click.command(help="栏目运营看板（别名），等同 sv dashboard")
 @click.option("--account", "-a", default=None)
 @click.option("--column", "-c", default=None)
-@click.option("--days", "-d", default=7, type=int)
+@click.option("--days", "-d", default=None, type=int)
+@click.option("--from", "date_from", default=None)
+@click.option("--to", "date_to", default=None)
 @click.option("--summary-only", is_flag=True)
 @click.pass_context
-def board(ctx, account, column, days, summary_only):
+def board(ctx, account, column, days, date_from, date_to, summary_only):
     ctx.invoke(dashboard, account=account, column=column,
-               days=days, summary_only=summary_only)
+               days=days, date_from=date_from, date_to=date_to,
+               summary_only=summary_only)
