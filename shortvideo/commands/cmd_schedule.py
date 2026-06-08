@@ -10,7 +10,7 @@ from ..utils import (
 
 
 @click.command()
-@click.option("--script-id", "-s", required=True, help="脚本ID")
+@click.option("--script-id", "-s", default=None, help="脚本ID（--list/--upcoming 时不需要）")
 @click.option("--date", "-d", "pub_date", help="发布日期 (YYYY-MM-DD / today / tomorrow / +Nd)")
 @click.option("--time", "-t", "pub_time", help="发布时间 (HH:MM)")
 @click.option("--platform", "-p", "platforms", multiple=True,
@@ -38,7 +38,8 @@ def schedule(ctx, script_id, pub_date, pub_time, platforms, reminder, reminder_h
             if date_from:
                 date_from = parse_date(date_from)
             if date_to:
-                date_to = parse_date(date_to)
+                date_to = parse_date(date_to) + " 23:59:59"
+                date_to = date_to[:10]
         except ValueError as e:
             echo_error(str(e))
             return
@@ -66,6 +67,10 @@ def schedule(ctx, script_id, pub_date, pub_time, platforms, reminder, reminder_h
                 s.publish_date, s.publish_time, title, plats, s.status + mark
             ])
         click.echo(get_table(data, ["日期", "时间", "脚本", "平台", "状态"]))
+        return
+
+    if not script_id:
+        echo_error("请指定 --script-id，或使用 --list / --upcoming 查看排期")
         return
 
     script = ws.get_script(script_id)

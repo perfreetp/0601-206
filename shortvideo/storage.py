@@ -169,6 +169,39 @@ class Workspace:
     def get_script(self, sid: str) -> Optional[Script]:
         return self._load_one("scripts", sid, Script)
 
+    def attach_material_to_script(self, script_id: str, material_id: str) -> bool:
+        script = self.get_script(script_id)
+        if script is None:
+            return False
+        mat = self.get_material(material_id)
+        if mat is None:
+            return False
+        if material_id not in script.materials:
+            script.materials.append(material_id)
+            self.save_script(script)
+        return True
+
+    def detach_material_from_script(self, script_id: str, material_id: str) -> bool:
+        script = self.get_script(script_id)
+        if script is None:
+            return False
+        if material_id in script.materials:
+            script.materials.remove(material_id)
+            self.save_script(script)
+            return True
+        return False
+
+    def list_script_materials(self, script_id: str) -> List[Material]:
+        script = self.get_script(script_id)
+        if script is None:
+            return []
+        result = []
+        for mid in script.materials:
+            mat = self.get_material(mid)
+            if mat:
+                result.append(mat)
+        return result
+
     def import_script_file(self, file_path: str, title: str, column: str,
                            summary: str = "") -> Script:
         self._ensure_init()
@@ -238,7 +271,8 @@ class Workspace:
 
     # ---- Stats ----
     def save_stats(self, stats: Stats):
-        sid = f"{stats.script_id}_{stats.platform}"
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        sid = f"{stats.script_id}_{stats.platform}_{ts}_{uuid.uuid4().hex[:4]}"
         self._save("stats", sid, stats)
 
     def list_stats(self, platform: Optional[str] = None,
@@ -249,6 +283,17 @@ class Workspace:
         if script_id:
             all_stats = [s for s in all_stats if s.script_id == script_id]
         return all_stats
+
+    def list_stats_latest(self, platform: Optional[str] = None,
+                          script_id: Optional[str] = None) -> List[Stats]:
+        """取每个(脚本,平台)组合的最新一条记录"""
+        all_stats = self.list_stats(platform=platform, script_id=script_id)
+        latest_map = {}
+        for s in all_stats:
+            key = (s.script_id, s.platform)
+            if key not in latest_map or s.recorded_at > latest_map[key].recorded_at:
+                latest_map[key] = s
+        return list(latest_map.values())
 
     # ---- Topics ----
     def save_topic(self, topic: Topic):

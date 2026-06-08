@@ -13,6 +13,7 @@ from .commands.cmd_cover import cover
 from .commands.cmd_schedule import schedule
 from .commands.cmd_stats import stats
 from .commands.cmd_export import export
+from .commands.cmd_workflow import workflow
 
 
 def _setup_encoding():
@@ -51,6 +52,8 @@ cli.add_command(cover)
 cli.add_command(schedule)
 cli.add_command(stats)
 cli.add_command(export)
+cli.add_command(workflow)
+cli.add_command(workflow, name="plan")
 
 
 def main():
