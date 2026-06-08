@@ -68,11 +68,6 @@ def _aggregate(ws: Workspace, account=None, column=None, days=None,
 
     for s in scripts:
         status, flags = _script_status(ws, s)
-        if status in buckets:
-            buckets[status] += 1
-        for f in flags:
-            if f in flag_counts:
-                flag_counts[f] += 1
         sched = ws.get_schedule(s.id)
         pub_dt = None
         pub_date_only = None
@@ -98,6 +93,20 @@ def _aggregate(ws: Workspace, account=None, column=None, days=None,
             in_window = False
         if to_dt and pub_date_only and pub_date_only > to_dt:
             in_window = False
+
+        # 当指定日期过滤时，有排期但不在范围内的脚本不计入状态汇总和缺项告警
+        date_filter_active = (cutoff is not None) or (from_dt is not None) or (to_dt is not None)
+        count_in_summary = True
+        if date_filter_active and sched and not in_window:
+            count_in_summary = False
+
+        if count_in_summary:
+            if status in buckets:
+                buckets[status] += 1
+            for f in flags:
+                if f in flag_counts:
+                    flag_counts[f] += 1
+
         per_script_info.append({
             "script": s, "status": status, "flags": flags,
             "sched": sched, "pub_dt": pub_dt, "in_window": in_window

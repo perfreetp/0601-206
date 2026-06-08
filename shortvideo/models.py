@@ -188,6 +188,10 @@ class Schedule:
     reminder_hours_before: int = 24
     status: str = "scheduled"
     notes: str = ""
+    actual_publish_date: str = ""
+    actual_publish_time: str = ""
+    delay_reason: str = ""
+    review_completed_at: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -322,3 +326,30 @@ class PlatformPackage:
         materials = [PlatformMaterial.from_dict(m) for m in data.get("materials", [])]
         data = {**data, "materials": materials}
         return cls(**data)
+
+
+PUBLISH_ACTIONS = ("published", "skipped", "delayed")
+
+
+@dataclass
+class PublishLog:
+    id: str
+    script_id: str
+    platform: str
+    action: str
+    created_at: str = field(default_factory=lambda: datetime.now().isoformat())
+    operator: str = ""
+    note: str = ""
+    actual_publish_date: str = ""
+    actual_publish_time: str = ""
+    delay_days: int = 0
+    delay_reason: str = ""
+    package_path: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "PublishLog":
+        return cls(**data)
+

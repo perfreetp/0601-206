@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .models import (
     Account, Column, Material, Script, Outline, Caption,
-    Cover, Schedule, Stats, Topic, Review, PlatformPackage
+    Cover, Schedule, Stats, Topic, Review, PlatformPackage, PublishLog
 )
 
 T = TypeVar("T")
@@ -42,7 +42,7 @@ class Workspace:
         self.exports_path.mkdir(exist_ok=True)
         for sub in ["accounts", "columns", "scripts", "materials", "outlines",
                     "captions", "covers", "schedules", "stats", "topics",
-                    "reviews", "platform_packages"]:
+                    "reviews", "platform_packages", "publish_logs"]:
             (self.data_path / sub).mkdir(exist_ok=True)
 
     def _ensure_init(self):
@@ -257,7 +257,10 @@ class Workspace:
 
     def list_schedules(self, date_from: Optional[str] = None,
                        date_to: Optional[str] = None,
-                       status: Optional[str] = None) -> List[Schedule]:
+                       status: Optional[str] = None,
+                       platform: Optional[str] = None,
+                       script_id: Optional[str] = None,
+                       exclude_statuses: Optional[List[str]] = None) -> List[Schedule]:
         scheds = self._load_all("schedules", Schedule)
         if date_from:
             scheds = [s for s in scheds if s.publish_date >= date_from]
@@ -265,10 +268,92 @@ class Workspace:
             scheds = [s for s in scheds if s.publish_date <= date_to]
         if status:
             scheds = [s for s in scheds if s.status == status]
+        if exclude_statuses:
+            scheds = [s for s in scheds if s.status not in exclude_statuses]
+        if platform:
+            scheds = [s for s in scheds if platform in s.platforms]
+        if script_id:
+            scheds = [s for s in scheds if s.script_id == script_id]
         return scheds
 
     def get_schedule(self, script_id: str) -> Optional[Schedule]:
         return self._load_one("schedules", script_id, Schedule)
+
+    def set_schedule_published(self, script_id: str, platform: str,
+                               actual_date: str = "", actual_time: str = ""):
+        s = self.get_schedule(script_id)
+        if s is None:
+            return
+        if actual_date:
+            s.actual_publish_date = actual_date
+        if actual_time:
+            s.actual_publish_time = actual_time
+        # 如果所有平台都发布完毕，整体状态改为 published
+        if s.status not in ("published",):
+            s.status = "published"
+        self.save_schedule(s)
+
+    def delay_schedule(self, script_id: str, delay_days: int, reason: str = ""):
+        s = self.get_schedule(script_id)
+        if s is None:
+            return None
+        from datetime import datetime, timedelta
+        try:
+            d = datetime.strptime(s.publish_date, "%Y-%m-%d")
+            new_d = d + timedelta(days=delay_days)
+            s.publish_date = new_d.strftime("%Y-%m-%d")
+            if reason:
+                if s.delay_reason:
+                    s.delay_reason = s.delay_reason + "; " + reason
+                else:
+                    s.delay_reason = reason
+            self.save_schedule(s)
+            return s.publish_date
+        except Exception:
+            return None
+
+    def set_schedule_review_completed(self, script_id: str):
+        s = self.get_schedule(script_id)
+        if s is None:
+            return
+        if not s.review_completed_at:
+            s.review_completed_at = datetime.now().isoformat()
+            self.save_schedule(s)
+
+    # ---- Publish Logs ----
+    def save_publish_log(self, log: PublishLog):
+        self._save("publish_logs", log.id, log)
+
+    def list_publish_logs(self, script_id: Optional[str] = None,
+                          platform: Optional[str] = None,
+                          action: Optional[str] = None) -> List[PublishLog]:
+        logs = self._load_all("publish_logs", PublishLog)
+        if script_id:
+            logs = [l for l in logs if l.script_id == script_id]
+        if platform:
+            logs = [l for l in logs if l.platform == platform]
+        if action:
+            logs = [l for l in logs if l.action == action]
+        logs.sort(key=lambda l: l.created_at, reverse=True)
+        return logs
+
+    def create_publish_log(self, script_id: str, platform: str, action: str,
+                           operator: str = "", note: str = "",
+                           actual_publish_date: str = "", actual_publish_time: str = "",
+                           delay_days: int = 0, delay_reason: str = "",
+                           package_path: str = "") -> PublishLog:
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        log_id = f"pl_{script_id}_{platform}_{ts}_{uuid.uuid4().hex[:4]}"
+        log = PublishLog(
+            id=log_id, script_id=script_id, platform=platform,
+            action=action, operator=operator, note=note,
+            actual_publish_date=actual_publish_date,
+            actual_publish_time=actual_publish_time,
+            delay_days=delay_days, delay_reason=delay_reason,
+            package_path=package_path
+        )
+        self.save_publish_log(log)
+        return log
 
     # ---- Stats ----
     def save_stats(self, stats: Stats):

@@ -26,11 +26,110 @@ from ..utils import (
               type=click.Choice(["latest", "cumulative", "all"]),
               help="汇总口径: latest=每条取最新, cumulative=全部累加, all=显示所有历史")
 @click.option("--history", is_flag=True, help="显示同一脚本同平台的历史记录详情")
+@click.option("--publish-report", is_flag=True,
+              help="生成发布效果对照表：计划/实际发布时间、延期原因、复核时间与效果数据")
+@click.option("--group-by", default="platform",
+              type=click.Choice(["platform", "column", "slot"]),
+              help="publish-report 分组维度：platform=按平台 / column=按栏目 / slot=按时段")
 @click.pass_context
 def stats(ctx, script_id, platform, views, completion, likes, comments, shares,
-          favorites, comment_keywords, record, column, account, mode, history):
+          favorites, comment_keywords, record, column, account, mode, history,
+          publish_report, group_by):
     """汇总播放、完播、评论关键词"""
     ws: Workspace = ctx.obj["workspace"]
+
+    if publish_report:
+        from datetime import datetime
+        all_stats = ws.list_stats_latest(platform=platform, script_id=script_id)
+        rows = []
+        group_bucket = {}
+        for st in all_stats:
+            script = ws.get_script(st.script_id)
+            if not script:
+                continue
+            col = ws.get_column(script.column)
+            if column and script.column != column:
+                continue
+            if account and col and col.account != account:
+                continue
+            sch = ws.get_schedule(st.script_id)
+            planned = f"{sch.publish_date} {sch.publish_time}" if sch else "-"
+            actual = "-"
+            delay_reason = "-"
+            review_done = "-"
+            delay_days = 0
+            slot = "-"
+            if sch:
+                if sch.actual_publish_date and sch.actual_publish_time:
+                    actual = f"{sch.actual_publish_date} {sch.actual_publish_time}"
+                elif sch.actual_publish_date:
+                    actual = sch.actual_publish_date
+                delay_reason = sch.delay_reason or "-"
+                review_done = sch.review_completed_at[:16].replace("T", " ") if sch.review_completed_at else "-"
+                try:
+                    pd = datetime.strptime(sch.publish_date, "%Y-%m-%d")
+                    if sch.actual_publish_date:
+                        ad = datetime.strptime(sch.actual_publish_date, "%Y-%m-%d")
+                        delay_days = (ad - pd).days
+                    h = int(sch.publish_time.split(":")[0]) if sch.publish_time else -1
+                    if h < 9:
+                        slot = "凌晨(0-9)"
+                    elif h < 12:
+                        slot = "上午(9-12)"
+                    elif h < 14:
+                        slot = "午间(12-14)"
+                    elif h < 18:
+                        slot = "下午(14-18)"
+                    elif h < 22:
+                        slot = "晚间(18-22)"
+                    elif h >= 22:
+                        slot = "深夜(22-24)"
+                except Exception:
+                    pass
+            rows.append([
+                script.title[:18], st.platform, script.column or "-",
+                planned, actual, f"{delay_days:+d}" if delay_days else "0",
+                delay_reason, review_done,
+                f"{st.views:,}", f"{st.completion_rate:.1f}%", f"{st.likes:,}",
+                f"{st.comments:,}"
+            ])
+            if group_by == "platform":
+                key = st.platform
+            elif group_by == "column":
+                key = script.column or "-"
+            else:
+                key = slot
+            if key not in group_bucket:
+                group_bucket[key] = {"count": 0, "views": 0, "likes": 0,
+                                     "comments": 0, "completion_sum": 0.0}
+            b = group_bucket[key]
+            b["count"] += 1
+            b["views"] += st.views
+            b["likes"] += st.likes
+            b["comments"] += st.comments
+            b["completion_sum"] += st.completion_rate
+        if not rows:
+            echo_warning("暂无已记录数据的发布内容")
+            return
+        echo_info("发布效果对照表")
+        click.echo(get_table(rows, [
+            "标题", "平台", "栏目", "计划发布", "实际发布",
+            "延期天", "延期原因", "复核完成", "播放", "完播", "点赞", "评论"
+        ]))
+        click.echo(click.style(f"\n=== 分组对比 (按 {group_by}) ===", fg="cyan", bold=True))
+        gr = []
+        for key, b in sorted(group_bucket.items()):
+            avg_c = b["completion_sum"] / b["count"] if b["count"] else 0
+            gr.append([
+                key, b["count"], f"{b['views']:,}",
+                f"{b['views'] / b['count']:,.0f}" if b["count"] else "-",
+                f"{avg_c:.1f}%", f"{b['likes']:,}", f"{b['comments']:,}"
+            ])
+        click.echo(get_table(gr, [
+            f"{group_by}", "作品数", "总播放", "平均播放",
+            "平均完播", "总点赞", "总评论"
+        ]))
+        return
 
     if record:
         if not script_id or not platform:

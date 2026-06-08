@@ -1,5 +1,6 @@
 import click
 from pathlib import Path
+import json
 from ..storage import Workspace
 from ..utils import echo_success, echo_error, echo_warning, echo_info, get_table
 from ..models import PlatformMaterial, PlatformPackage
@@ -145,3 +146,133 @@ def platform_material(ctx, script_id, platform, material_ids, usage, remove):
         echo_success(f"已在 {platform} 中标记 {len(material_ids)} 个素材为 {usage_zh}")
     ws.save_platform_package(pkg)
     _print_package(ws, pkg)
+
+
+@platform.command("clone", help="把某平台配置复制到另一个平台（可再微调）")
+@click.option("--script-id", "-s", required=True, help="脚本ID")
+@click.option("--from", "src_platform", required=True,
+              type=click.Choice(PLATFORM_CHOICES), help="源平台")
+@click.option("--to", "dst_platforms", multiple=True, required=True,
+              type=click.Choice(PLATFORM_CHOICES), help="目标平台，可多次指定")
+@click.option("--override/--merge", default=True, help="--override 覆盖目标平台 / --merge 只填空字段（默认覆盖）")
+@click.pass_context
+def platform_clone(ctx, script_id, src_platform, dst_platforms, override):
+    ws: Workspace = ctx.obj["workspace"]
+    if not ws.get_script(script_id):
+        echo_error(f"脚本 {script_id} 不存在")
+        return
+    src = ws.get_platform_package(script_id, src_platform)
+    if not src:
+        echo_error(f"源平台 {src_platform} 尚未配置，无法复制")
+        return
+    for dst_platform in dst_platforms:
+        if override:
+            dst = PlatformPackage(
+                script_id=script_id, platform=dst_platform,
+                title=src.title, description=src.description,
+                tags=list(src.tags), caption_file=src.caption_file,
+                materials=[PlatformMaterial(material_id=m.material_id, usage=m.usage)
+                           for m in src.materials],
+                notes=src.notes
+            )
+        else:
+            dst = ws.get_or_create_platform_package(script_id, dst_platform)
+            if not dst.title and src.title:
+                dst.title = src.title
+            if not dst.description and src.description:
+                dst.description = src.description
+            if not dst.tags and src.tags:
+                dst.tags = list(src.tags)
+            if not dst.caption_file and src.caption_file:
+                dst.caption_file = src.caption_file
+            existing_ids = {m.material_id for m in dst.materials}
+            for m in src.materials:
+                if m.material_id not in existing_ids:
+                    dst.materials.append(PlatformMaterial(material_id=m.material_id, usage=m.usage))
+            if not dst.notes and src.notes:
+                dst.notes = src.notes
+        ws.save_platform_package(dst)
+        echo_success(f"已从 {src_platform} 复制到 {dst_platform}" + ("（覆盖模式）" if override else "（合并模式）"))
+        _print_package(ws, dst)
+
+
+@platform.command("batch", help="从 JSON/YAML 模板文件批量设置多条脚本的多平台配置")
+@click.option("--file", "-f", "template_file", required=True,
+              type=click.Path(exists=True, dir_okay=False),
+              help="模板文件 (JSON 或 YAML)")
+@click.option("--dry-run", is_flag=True, help="只预览不写入")
+@click.pass_context
+def platform_batch(ctx, template_file, dry_run):
+    ws: Workspace = ctx.obj["workspace"]
+    path = Path(template_file)
+    raw = path.read_text(encoding="utf-8")
+    try:
+        import yaml
+        try:
+            data = yaml.safe_load(raw)
+        except Exception:
+            data = json.loads(raw)
+    except ImportError:
+        try:
+            data = json.loads(raw)
+        except Exception as e:
+            echo_error(f"模板解析失败（未安装 PyYAML 且不是合法 JSON）: {e}")
+            return
+    except Exception as e:
+        echo_error(f"模板解析失败: {e}")
+        return
+
+    if not isinstance(data, list):
+        echo_error("模板顶层必须是数组，每一项包含 script_id 和 platforms 配置")
+        return
+
+    total_ok = 0
+    for idx, item in enumerate(data, 1):
+        sid = item.get("script_id")
+        if not sid or not ws.get_script(sid):
+            echo_warning(f"第 {idx} 项脚本无效或不存在，跳过: {sid}")
+            continue
+        platforms_cfg = item.get("platforms", {})
+        if not isinstance(platforms_cfg, dict):
+            echo_warning(f"第 {idx} 项 platforms 必须是字典，跳过")
+            continue
+        for pl_name, pl_cfg in platforms_cfg.items():
+            if pl_name not in PLATFORM_CHOICES:
+                echo_warning(f"脚本 {sid} 的平台 {pl_name} 不合法，跳过")
+                continue
+            pkg = ws.get_or_create_platform_package(sid, pl_name)
+            if "title" in pl_cfg:
+                pkg.title = str(pl_cfg["title"])
+            if "description" in pl_cfg:
+                pkg.description = str(pl_cfg["description"])
+            if "tags" in pl_cfg and isinstance(pl_cfg["tags"], list):
+                pkg.tags = [str(t) for t in pl_cfg["tags"]]
+            if "caption_file" in pl_cfg:
+                cap_path = Path(pl_cfg["caption_file"])
+                if not cap_path.is_absolute():
+                    cap_path = path.parent / cap_path
+                pkg.caption_file = str(cap_path)
+            if "notes" in pl_cfg:
+                pkg.notes = str(pl_cfg["notes"])
+            if "materials" in pl_cfg and isinstance(pl_cfg["materials"], list):
+                mat_ids = {m.id for m in ws.list_script_materials(sid)}
+                pkg.materials = []
+                for m_cfg in pl_cfg["materials"]:
+                    mid = m_cfg.get("material_id")
+                    usage = m_cfg.get("usage", "required")
+                    if not mid or mid not in mat_ids:
+                        echo_warning(f"脚本 {sid} 的素材 {mid} 不存在或未关联，跳过")
+                        continue
+                    if usage not in USAGE_CHOICES:
+                        usage = "required"
+                    pkg.materials.append(PlatformMaterial(material_id=mid, usage=usage))
+            if dry_run:
+                echo_info(f"[DRY] {sid} / {pl_name}: title='{pkg.title[:20]}...' tags={pkg.tags} mats={len(pkg.materials)}")
+            else:
+                ws.save_platform_package(pkg)
+                total_ok += 1
+    if dry_run:
+        echo_success(f"预览完成，共 {len(data)} 项")
+    else:
+        echo_success(f"批量设置完成，共写入 {total_ok} 条平台配置")
+

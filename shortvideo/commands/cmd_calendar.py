@@ -35,11 +35,15 @@ def _fetch_schedules(ws, account=None, column=None, platform=None,
     return items
 
 
-def _detect_warnings(items):
+def _detect_warnings(items, platform=None):
     by_day_platform = defaultdict(list)
     for it in items:
         sch = it["schedule"]
-        for pl in sch.platforms:
+        if platform:
+            target_plats = [platform] if platform in sch.platforms else []
+        else:
+            target_plats = sch.platforms
+        for pl in target_plats:
             key = (sch.publish_date, pl)
             by_day_platform[key].append(it)
     warnings = []
@@ -49,7 +53,8 @@ def _detect_warnings(items):
             warnings.append(f"[WARN] {day} {pl}: {len(day_items)} 条（上限{MAX_PER_DAY_PLATFORM}）- {titles}...")
         times = [i["schedule"].publish_time for i in day_items if i["schedule"].publish_time]
         if len(times) != len(set(times)) and len(times) > 1:
-            warnings.append(f"[WARN] {day} {pl}: 发布时间撞车 {sorted(set([t for t in times if times.count(t) > 1]))}")
+            dup_times = sorted({t for t in times if times.count(t) > 1})
+            warnings.append(f"[WARN] {day} {pl}: 发布时间撞车 {dup_times}")
         for i in day_items:
             if not i["review_done"] and i["schedule"].status in ("scheduled", "published"):
                 warnings.append(
@@ -58,7 +63,7 @@ def _detect_warnings(items):
     return warnings
 
 
-def _week_view(items, start_date, end_date):
+def _week_view(items, start_date, end_date, platform=None):
     cur = start_date
     while cur <= end_date:
         week_start = cur - timedelta(days=cur.weekday())
@@ -79,8 +84,11 @@ def _week_view(items, start_date, end_date):
                 parts = []
                 for it in day_items[:4]:
                     mark = "[OK]" if it["review_done"] else "[WARN]"
-                    platforms = "/".join(it["schedule"].platforms)
-                    parts.append(f"{mark}{it['schedule'].publish_time or '--:--'} {platforms} {it['script'].title[:8]}")
+                    if platform and platform in it["schedule"].platforms:
+                        plats_label = platform
+                    else:
+                        plats_label = "/".join(it["schedule"].platforms)
+                    parts.append(f"{mark}{it['schedule'].publish_time or '--:--'} {plats_label} {it['script'].title[:8]}")
                 if len(day_items) > 4:
                     parts.append(f"...+{len(day_items) - 4}")
                 cell = "\n".join(parts)
@@ -89,7 +97,7 @@ def _week_view(items, start_date, end_date):
         cur = week_end + timedelta(days=1)
 
 
-def _month_view(items, start_date, end_date):
+def _month_view(items, start_date, end_date, platform=None):
     cur_year, cur_month = start_date.year, start_date.month
     while (cur_year, cur_month) <= (end_date.year, end_date.month):
         first_day = datetime(cur_year, cur_month, 1).date()
@@ -187,12 +195,12 @@ def calendar(ctx, account, column, platform, date_from, date_to, view_type, no_w
               + ("  ".join(filters) if filters else ""))
 
     if view_type == "month":
-        _month_view(items, start_dt, end_dt)
+        _month_view(items, start_dt, end_dt, platform=platform)
     else:
-        _week_view(items, start_dt, end_dt)
+        _week_view(items, start_dt, end_dt, platform=platform)
 
     if not no_warnings:
-        warnings = _detect_warnings(items)
+        warnings = _detect_warnings(items, platform=platform)
         if warnings:
             echo_warning(f"共 {len(warnings)} 条告警：")
             for w in warnings:

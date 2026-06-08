@@ -18,6 +18,7 @@ from .commands.cmd_review import review, approve
 from .commands.cmd_dashboard import dashboard, board
 from .commands.cmd_calendar import calendar
 from .commands.cmd_platform import platform
+from .commands.cmd_publish import publish, queue
 
 
 def _setup_encoding():
@@ -64,6 +65,8 @@ cli.add_command(dashboard)
 cli.add_command(dashboard, name="board")
 cli.add_command(calendar)
 cli.add_command(platform)
+cli.add_command(publish)
+cli.add_command(queue)
 
 
 def main():
