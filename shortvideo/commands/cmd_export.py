@@ -106,9 +106,28 @@ def export(ctx, export_type, script_id, output, account, column, date_from,
                      use_publish_date)
 
     if export_type in ("topics", "all"):
-        _export_topics(ws, out_dir, timestamp, fmt, topic_count, column, account)
+        _export_topics(ws, out_dir, timestamp, fmt, topic_count,
+                       column, account, date_from, date_to, use_publish_date)
 
     echo_success(f"导出完成，输出目录: {out_dir}")
+
+
+DEFAULT_PLATFORMS = ["douyin", "xiaohongshu", "bilibili", "kuaishou", "wechat"]
+
+PLATFORM_LIMITS = {
+    "douyin": {"title_len": 30, "desc_len": 200, "tags_max": 10, "label": "抖音"},
+    "xiaohongshu": {"title_len": 20, "desc_len": 1000, "tags_max": 15, "label": "小红书"},
+    "bilibili": {"title_len": 80, "desc_len": 2000, "tags_max": 10, "label": "B站"},
+    "kuaishou": {"title_len": 30, "desc_len": 300, "tags_max": 10, "label": "快手"},
+    "wechat": {"title_len": 64, "desc_len": 300, "tags_max": 5, "label": "视频号"},
+}
+
+
+def _truncate(text: str, max_len: int) -> str:
+    if not text:
+        return ""
+    text = str(text)
+    return text if len(text) <= max_len else text[:max_len - 3] + "..."
 
 
 def _export_package(ws: Workspace, script_id: str, out_dir: Path, ts: str):
@@ -120,6 +139,7 @@ def _export_package(ws: Workspace, script_id: str, out_dir: Path, ts: str):
     pkg_dir = out_dir / f"package_{script_id}_{ts}"
     pkg_dir.mkdir(parents=True, exist_ok=True)
 
+    # 通用主文件
     (pkg_dir / "script.txt").write_text(
         f"标题: {script.title}\n"
         f"栏目: {script.column}\n"
@@ -177,36 +197,193 @@ def _export_package(ws: Workspace, script_id: str, out_dir: Path, ts: str):
         )
         echo_info(f"[{script_id}] 已导出 schedule.txt")
 
+    # 复核状态导出
+    review = ws.get_review(script_id)
+    review_lines = ["# 发布复核清单\n"]
+    review_lines.append(f"脚本: {script.title} ({script.id})\n")
+    review_lines.append(f"导出时间: {datetime.now().strftime('%Y-%m-%d %H:%M')}\n")
+    if review:
+        review_lines.append(f"复核总状态: {review.overall_status}\n\n")
+        review_lines.append("| 项目 | 状态 | 备注 | 审核人 | 时间 |")
+        review_lines.append("| --- | --- | --- | --- | --- |")
+        status_map = {"approved": "[OK] 通过", "rejected": "[ERROR] 驳回",
+                      "pending": "[WARN] 待处理"}
+        for item in review.items:
+            review_lines.append(
+                f"| {item.name} | {status_map.get(item.status, item.status)} | "
+                f"{item.comment or '-'} | {item.reviewer or '-'} | "
+                f"{item.reviewed_at or '-'} |")
+        if review.notes:
+            review_lines.append(f"\n总备注: {review.notes}\n")
+    else:
+        review_lines.append("复核总状态: [WARN] 未开始复核\n")
+        review_lines.append("\n全部项目待处理：script / outline / caption / cover / materials / schedule\n")
+    if not review or not review.is_fully_approved():
+        pending = review.pending_items() if review else ["全部6项"]
+        review_lines.append(f"\n[WARN] 待处理项: {', '.join(pending)}\n")
+        review_lines.append("请使用 `sv review approve -s <脚本ID> -i all` 完成复核后再发布\n")
+    (pkg_dir / "review_checklist.md").write_text("\n".join(review_lines), encoding="utf-8")
+    echo_info(f"[{script_id}] 已导出复核清单 review_checklist.md")
+
+    # 素材总目录
     materials = ws.list_script_materials(script_id)
     materials_dir = pkg_dir / "materials"
-    manifest_lines = ["# 素材清单\n"]
-    manifest_lines.append(f"脚本: {script.title}\n")
-    manifest_lines.append(f"导出时间: {datetime.now().strftime('%Y-%m-%d %H:%M')}\n")
-    manifest_lines.append(f"素材总数: {len(materials)}\n")
-
+    copied_paths = {}
     if materials:
         materials_dir.mkdir(exist_ok=True)
-        manifest_lines.append("\n| 编号 | ID | 类型 | 描述 | 标签 | 文件名")
-        manifest_lines.append("| --- | --- | --- | --- | --- | --- |")
         for i, mat in enumerate(materials, 1):
             src = ws.base_path / mat.path
             if src.exists():
                 safe_name = f"{mat.type}_{i:02d}_{src.name}"
                 dst = materials_dir / safe_name
                 shutil.copy2(src, dst)
-                manifest_lines.append(
-                    f"| {i} | {mat.id} | {mat.type} | {mat.description or '-'} | {', '.join(mat.tags) or '-'} | {safe_name} |")
-        manifest_path = pkg_dir / "materials_manifest.md"
-        manifest_path.write_text("\n".join(manifest_lines), encoding="utf-8")
+                copied_paths[mat.id] = ("materials/" + safe_name, mat)
+
+    # 全局素材清单（标注每平台的用途）
+    manifest_lines = ["# 素材清单\n"]
+    manifest_lines.append(f"脚本: {script.title}\n")
+    manifest_lines.append(f"导出时间: {datetime.now().strftime('%Y-%m-%d %H:%M')}\n")
+    manifest_lines.append(f"素材总数: {len(materials)}\n\n")
+    if materials:
+        headers = ["编号", "ID", "类型", "描述", "标签", "文件名"]
+        target_platforms = (sched.platforms if (sched and sched.platforms)
+                            else DEFAULT_PLATFORMS)
+        for pl in target_platforms:
+            headers.append(PLATFORM_LIMITS.get(pl, {}).get("label", pl))
+        manifest_lines.append("| " + " | ".join(headers) + " |")
+        manifest_lines.append("| " + " | ".join(["---"] * len(headers)) + " |")
+        pkgs = {p.platform: p for p in ws.list_platform_packages(script_id=script_id)}
+        for i, mat in enumerate(materials, 1):
+            rel_name = copied_paths.get(mat.id, ("-", mat))[0]
+            row = [str(i), mat.id, mat.type, mat.description or "-",
+                   ", ".join(mat.tags) or "-", rel_name]
+            for pl in target_platforms:
+                usage = "备用"
+                if pl in pkgs:
+                    for pm in pkgs[pl].materials:
+                        if pm.material_id == mat.id:
+                            usage = "必带" if pm.usage == "required" else "推荐"
+                            break
+                row.append(usage)
+            manifest_lines.append("| " + " | ".join(row) + " |")
+    (pkg_dir / "materials_manifest.md").write_text(
+        "\n".join(manifest_lines), encoding="utf-8"
+    )
+    if materials:
         echo_info(f"[{script_id}] 已导出 {len(materials)} 个素材 + 素材清单")
     else:
         echo_warning(f"[{script_id}] 该脚本暂无关联素材，使用 sv import material -s 或 sv import attach 关联")
 
+    # 按平台分目录
+    target_platforms = (sched.platforms if (sched and sched.platforms)
+                        else DEFAULT_PLATFORMS)
+    pkgs = {p.platform: p for p in ws.list_platform_packages(script_id=script_id)}
+    selected_cover = None
+    if cover and cover.options:
+        selected_cover = next((o for o in cover.options if o.is_selected), cover.options[0])
+
+    for pl in target_platforms:
+        pl_dir = pkg_dir / pl
+        pl_dir.mkdir(exist_ok=True)
+        limits = PLATFORM_LIMITS.get(pl, {"title_len": 50, "desc_len": 300, "tags_max": 10, "label": pl})
+        pkg_data = pkgs.get(pl)
+
+        # 优先使用平台定制标题，其次封面标题，最后脚本标题
+        title = ""
+        if pkg_data and pkg_data.title:
+            title = pkg_data.title
+        elif selected_cover:
+            title = selected_cover.title
+        if not title:
+            title = script.title
+        title = _truncate(title, limits["title_len"])
+
+        description = ""
+        if pkg_data and pkg_data.description:
+            description = pkg_data.description
+        else:
+            description = script.summary or script.content[:limits["desc_len"]]
+        description = _truncate(description, limits["desc_len"])
+
+        tags = []
+        if pkg_data and pkg_data.tags:
+            tags = pkg_data.tags
+        elif selected_cover and selected_cover.keywords:
+            tags = selected_cover.keywords
+        if not tags:
+            try:
+                tags = extract_keywords(script.title + " " + script.summary, top_k=5)
+            except Exception:
+                tags = []
+        tags = tags[:limits["tags_max"]]
+
+        publish_txt = []
+        publish_txt.append(f"平台: {limits['label']} ({pl})")
+        publish_txt.append(f"脚本ID: {script.id}")
+        publish_txt.append(f"标题 ({limits['title_len']}字限制): {title}")
+        publish_txt.append(f"简介 ({limits['desc_len']}字限制):")
+        publish_txt.append(description)
+        publish_txt.append("")
+        publish_txt.append(f"标签 (最多{limits['tags_max']}个): {' '.join('#' + t for t in tags)}")
+        if sched:
+            publish_txt.append(f"建议发布时间: {sched.publish_date} {sched.publish_time}")
+        if pkg_data and pkg_data.notes:
+            publish_txt.append(f"备注: {pkg_data.notes}")
+        (pl_dir / "publish.txt").write_text("\n".join(publish_txt), encoding="utf-8")
+
+        # 平台定制字幕（优先平台字幕文件，否则通用）
+        cap_used = False
+        if pkg_data and pkg_data.caption_file:
+            cap_src = Path(pkg_data.caption_file)
+            if not cap_src.is_absolute():
+                cap_src = ws.base_path / cap_src
+            if cap_src.exists():
+                dst = pl_dir / f"caption_{pl}{cap_src.suffix}"
+                shutil.copy2(cap_src, dst)
+                cap_used = True
+        if not cap_used and caption:
+            dst = pl_dir / f"caption_{pl}.srt"
+            from .cmd_caption import _write_srt
+            _write_srt(str(dst), caption.lines)
+
+        # 平台素材清单 + 复制必带素材
+        pl_mat_lines = [f"# {limits['label']} 素材清单\n"]
+        pl_mat_lines.append(f"必带/推荐 列表（未标注的均为备用，可不传）\n\n")
+        pl_mat_lines.append("| 编号 | ID | 类型 | 用途 | 描述 | 文件名 |")
+        pl_mat_lines.append("| --- | --- | --- | --- | --- | --- |")
+        pl_mats_dir = pl_dir / "materials"
+        mat_counter = 0
+        if materials and pkg_data:
+            pl_mats_dir.mkdir(exist_ok=True)
+            for pm in pkg_data.materials:
+                if pm.material_id not in copied_paths:
+                    continue
+                mat_counter += 1
+                rel_path, mat_obj = copied_paths[pm.material_id]
+                src_full = pkg_dir / rel_path
+                if src_full.exists():
+                    dst = pl_mats_dir / src_full.name
+                    shutil.copy2(src_full, dst)
+                label_zh = "必带" if pm.usage == "required" else "推荐"
+                pl_mat_lines.append(
+                    f"| {mat_counter} | {pm.material_id} | {mat_obj.type} | {label_zh} | "
+                    f"{mat_obj.description or '-'} | {src_full.name} |")
+        if mat_counter == 0:
+            pl_mat_lines.append("| - | - | - | - | 本平台未配置必带/推荐素材，可参考总目录 materials_manifest.md 备用素材 | - |")
+        (pl_dir / "materials.md").write_text("\n".join(pl_mat_lines), encoding="utf-8")
+
+        echo_info(f"[{script_id}] 已生成平台发布包: {pl}/  (标题/简介/标签/字幕/素材)")
+
+    # 元数据
+    review_done = review.is_fully_approved() if review else False
     meta = {
         "script_id": script.id,
         "title": script.title,
         "column": script.column,
         "exported_at": datetime.now().isoformat(),
+        "review_approved": review_done,
+        "pending_items": review.pending_items() if review else ["全部"],
+        "platforms": target_platforms,
         "components": {
             "script": True,
             "outline": outline is not None,
@@ -220,6 +397,8 @@ def _export_package(ws: Workspace, script_id: str, out_dir: Path, ts: str):
         json.dumps(meta, ensure_ascii=False, indent=2),
         encoding="utf-8"
     )
+    if not review_done:
+        echo_warning(f"[{script_id}] 复核未完成，待处理: {meta['pending_items']}")
     echo_success(f"发布包已生成: {pkg_dir}")
 
 
@@ -312,29 +491,61 @@ def _export_review(ws: Workspace, out_dir: Path, ts: str, fmt: str,
     echo_info(f"复盘表已导出: {path}")
 
 
-def _generate_topics_from_history(ws, count, column=None, account=None):
-    """根据历史内容稳定生成指定数量的选题，关键词再多也不崩溃。"""
-    scripts = ws.list_scripts()
-    if column:
-        scripts = [s for s in scripts if s.column == column]
-    if account:
-        scripts = [s for s in scripts if
-                   ws.get_column(s.column) and ws.get_column(s.column).account == account]
+def _generate_topics_from_history(ws, count, column=None, account=None,
+                                  date_from=None, date_to=None, use_publish_date=False):
+    """根据历史内容稳定生成指定数量的选题，关键词再多也不崩溃，支持日期过滤，大数量也能补满。"""
+    scripts = _filter_scripts(ws, account=account, column=column,
+                              date_from=date_from, date_to=date_to,
+                              use_publish_date=use_publish_date)
+    if not scripts:
+        scripts = ws.list_scripts()
+        if column:
+            scripts = [s for s in scripts if s.column == column]
+        if account:
+            scripts = [s for s in scripts if
+                       ws.get_column(s.column) and ws.get_column(s.column).account == account]
 
     all_text = " ".join(s.title + " " + s.summary + " " + s.content[:500] for s in scripts)
 
     try:
-        kws_full = extract_keywords(all_text, top_k=max(count * 3, 20))
+        kws_full = extract_keywords(all_text, top_k=max(count * 5, 50))
     except Exception:
         kws_full = []
 
-    kws = kws_full[:max(count * 2)] if kws_full else ["知识分享", "入门教程", "实用技巧"]
+    base_kws = kws_full[:max(count * 3, 20)] if kws_full else [
+        "知识分享", "入门教程", "实用技巧", "案例解析", "深度解读",
+        "避坑指南", "效率提升", "学习方法", "行业洞察", "经验总结"
+    ]
 
     templates = [
         "{}入门指南", "{}深度解析", "{}常见误区",
         "{}实战技巧", "{}避坑指南", "{}核心原理",
         "如何高效学习{}", "{}最佳实践", "从0到1学{}",
-        "{}小白入门", "3分钟搞懂{}", "{}进阶路线"
+        "{}小白入门", "3分钟搞懂{}", "{}进阶路线",
+        "{}速查表", "{}万字长文", "{}清单合集",
+        "{}面试题精选", "{}案例分享", "{}趋势预测",
+        "{}vs{}对比", "{}常见问题", "{}工具推荐",
+        "{}书单推荐", "{}学习路径", "{}资源整理",
+        "{}一期一会", "{}硬核科普", "{}保姆级教程"
+    ]
+
+    filler_templates = [
+        "行业热点解读", "读者问答精选", "每周知识速递",
+        "常见问题解答", "实战案例分享", "好书拆解",
+        "工具测评", "趋势观察", "经验复盘", "认知升级",
+        "效率工具", "读书笔记", "学习心得", "干货合集",
+        "方法论总结", "踩坑记录", "最佳实践", "避坑清单",
+        "新手友好", "进阶指南", "底层逻辑", "顶层思维",
+        "案例复盘", "深度访谈", "数据说话", "每周一更",
+        "专题合集", "系列连载", "合集整理", "年末盘点",
+        "年中总结", "季度回顾", "月度精选", "每周速递",
+        "每日一题", "知识点汇总", "FAQ合集", "术语词典",
+        "图解系列", "一图看懂", "思维导图", "知识卡片",
+        "速记手册", "清单体", "金句合集", "观点集锦",
+        "播客文字稿", "直播回顾", "粉丝问答", "评论精选",
+        "读者来稿", "投稿合集", "跨界观察", "人物访谈",
+        "创业故事", "产品拆解", "运营复盘", "增长案例",
+        "职场干货", "沟通技巧", "思考方法", "决策模型",
     ]
 
     topics = []
@@ -343,56 +554,97 @@ def _generate_topics_from_history(ws, count, column=None, account=None):
     i = 0
     used_titles = set()
     attempts = 0
-    max_attempts = count * 10
+    max_attempts = max(count * 50, 2000)
+
+    kw_pairs = []
+    for a in base_kws:
+        for b in base_kws:
+            if a != b:
+                kw_pairs.append((a, b))
 
     while len(topics) < count and attempts < max_attempts:
         attempts += 1
-        kw = kws[i % len(kws)]
-        tmpl = next(tmpl_iter)
         try:
-            title = tmpl.format(kw)
+            if i < len(base_kws) * len(templates):
+                kw = base_kws[i % len(base_kws)]
+                tmpl = next(tmpl_iter)
+                title = tmpl.format(kw)
+            elif i < len(base_kws) * len(templates) + len(kw_pairs):
+                idx = i - len(base_kws) * len(templates)
+                a, b = kw_pairs[idx % len(kw_pairs)]
+                title = f"{a}和{b}的关系"
+            else:
+                idx = i - len(base_kws) * len(templates) - len(kw_pairs)
+                ft = filler_templates[idx % len(filler_templates)]
+                suffix = f"（第{(idx // len(filler_templates)) + 1}期）" if idx >= len(filler_templates) else ""
+                title = ft + suffix
         except Exception:
-            title = f"{kw}分享"
+            title = f"知识分享第{i+1}期"
+
         if title not in used_titles:
             used_titles.add(title)
-            tag = kw
             try:
+                tag = base_kws[i % len(base_kws)] if base_kws else "知识"
+                priority = "high" if i < max(3, count // 5) else ("medium" if i < count * 2 // 3 else "low")
                 t = ws.create_topic(
                     title=title,
                     description="基于历史内容自动推荐选题",
-                    priority="high" if i < count // 3 else "medium",
-                    tags=[tag]
+                    priority=priority,
+                    tags=[tag] if base_kws else []
                 )
                 topics.append(t)
             except Exception:
-                    pass
+                pass
         i += 1
 
-    if len(topics) < count:
-        fallback_templates = [
-            "行业热点解读", "读者问答精选", "每周知识速递",
-            "常见问题解答", "实战案例分享"
-        ]
-        for j, ft in enumerate(fallback_templates):
-            if len(topics) >= count:
-                break
-            try:
-                t = ws.create_topic(title=ft, description="通用选题", priority="medium", tags=[])
+    fallback_idx = 0
+    while len(topics) < count:
+        try:
+            title = f"{filler_templates[fallback_idx % len(filler_templates)]} #{fallback_idx + 1}"
+            if title not in used_titles:
+                used_titles.add(title)
+                t = ws.create_topic(
+                    title=title,
+                    description="自动补充选题",
+                    priority="low",
+                    tags=[]
+                )
                 topics.append(t)
-            except Exception:
-                pass
+        except Exception:
+            pass
+        fallback_idx += 1
+        if fallback_idx > count * 10:
+            break
 
     return topics[:count]
 
 
 def _export_topics(ws: Workspace, out_dir: Path, ts: str, fmt: str,
-                 count: int, column=None, account=None):
+                   count: int, column=None, account=None,
+                   date_from=None, date_to=None, use_publish_date=False):
     existing = ws.list_topics(status="pending")
+    # 按创建/发布日期过滤现有选题
+    if date_from or date_to:
+        filtered = []
+        effective_to = _inclusive_date_to(date_to) if date_to else None
+        for t in existing:
+            ref = t.created_at[:10]
+            if date_from and ref < date_from:
+                continue
+            if effective_to and ref >= effective_to:
+                continue
+            filtered.append(t)
+        if filtered:
+            existing = filtered
 
     if len(existing) < count:
         need = count - len(existing)
         try:
-            extra = _generate_topics_from_history(ws, need, column=column, account=account)
+            extra = _generate_topics_from_history(
+                ws, need, column=column, account=account,
+                date_from=date_from, date_to=date_to,
+                use_publish_date=use_publish_date
+            )
             existing = existing + extra
             echo_info(f"基于历史内容补充生成 {len(extra)} 个推荐选题")
         except Exception as e:
@@ -428,8 +680,17 @@ def _export_topics(ws: Workspace, out_dir: Path, ts: str, fmt: str,
         path = out_dir / f"topics_{ts}.md"
         content = "# 下期选题推荐\n\n"
         content += f"- 导出时间: {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
-        if column or account:
-            content += f"- 过滤: 账号={account or '全部'} 栏目={column or '全部'}\n"
+        content += f"- 数量: {len(rows)} 个\n"
+        filters = []
+        if account:
+            filters.append(f"账号={account}")
+        if column:
+            filters.append(f"栏目={column}")
+        if date_from or date_to:
+            dim = "发布日期" if use_publish_date else "导入/创建日期"
+            filters.append(f"日期={date_from or '不限'}~{date_to or '不限'} ({dim})")
+        if filters:
+            content += f"- 过滤: {'  '.join(filters)}\n"
         content += "\n"
         for r in rows:
             stars = {"high": "[***]", "medium": "[**]", "low": "[*]"}.get(r["优先级"], "[*]")
@@ -441,3 +702,4 @@ def _export_topics(ws: Workspace, out_dir: Path, ts: str, fmt: str,
         path.write_text(content, encoding="utf-8")
 
     echo_info(f"选题列表已导出: {path} ({len(rows)} 个选题)")
+

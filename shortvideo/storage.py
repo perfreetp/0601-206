@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .models import (
     Account, Column, Material, Script, Outline, Caption,
-    Cover, Schedule, Stats, Topic
+    Cover, Schedule, Stats, Topic, Review, PlatformPackage
 )
 
 T = TypeVar("T")
@@ -41,7 +41,8 @@ class Workspace:
         self.materials_path.mkdir(exist_ok=True)
         self.exports_path.mkdir(exist_ok=True)
         for sub in ["accounts", "columns", "scripts", "materials", "outlines",
-                    "captions", "covers", "schedules", "stats", "topics"]:
+                    "captions", "covers", "schedules", "stats", "topics",
+                    "reviews", "platform_packages"]:
             (self.data_path / sub).mkdir(exist_ok=True)
 
     def _ensure_init(self):
@@ -324,3 +325,99 @@ class Workspace:
         )
         self.save_topic(topic)
         return topic
+
+    # ---- Reviews ----
+    def save_review(self, review: Review):
+        review.updated_at = datetime.now().isoformat()
+        self._save("reviews", review.script_id, review)
+
+    def get_review(self, script_id: str) -> Optional[Review]:
+        r = self._load_one("reviews", script_id, Review)
+        if r:
+            r.ensure_items()
+        return r
+
+    def get_or_create_review(self, script_id: str) -> Review:
+        r = self.get_review(script_id)
+        if r is None:
+            r = Review(script_id=script_id)
+            r.ensure_items()
+            self.save_review(r)
+        return r
+
+    def list_reviews(self) -> List[Review]:
+        rs = self._load_all("reviews", Review)
+        for r in rs:
+            r.ensure_items()
+        return rs
+
+    def approve_item(self, script_id: str, item_name: str,
+                     comment: str = "", reviewer: str = "") -> bool:
+        r = self.get_or_create_review(script_id)
+        for item in r.items:
+            if item.name == item_name:
+                item.status = "approved"
+                item.comment = comment
+                item.reviewer = reviewer
+                item.reviewed_at = datetime.now().isoformat()
+                if r.is_fully_approved():
+                    r.overall_status = "approved"
+                else:
+                    r.overall_status = "partial"
+                self.save_review(r)
+                return True
+        return False
+
+    def reject_item(self, script_id: str, item_name: str,
+                    comment: str = "", reviewer: str = "") -> bool:
+        r = self.get_or_create_review(script_id)
+        for item in r.items:
+            if item.name == item_name:
+                item.status = "rejected"
+                item.comment = comment
+                item.reviewer = reviewer
+                item.reviewed_at = datetime.now().isoformat()
+                r.overall_status = "rejected"
+                self.save_review(r)
+                return True
+        return False
+
+    def reset_item(self, script_id: str, item_name: str) -> bool:
+        r = self.get_or_create_review(script_id)
+        for item in r.items:
+            if item.name == item_name:
+                item.status = "pending"
+                item.comment = ""
+                item.reviewed_at = ""
+                item.reviewer = ""
+                if r.is_fully_approved():
+                    r.overall_status = "approved"
+                elif any(i.status != "pending" for i in r.items):
+                    r.overall_status = "partial"
+                else:
+                    r.overall_status = "pending"
+                self.save_review(r)
+                return True
+        return False
+
+    # ---- Platform Packages ----
+    def save_platform_package(self, pkg: PlatformPackage):
+        sid = f"{pkg.script_id}_{pkg.platform}"
+        self._save("platform_packages", sid, pkg)
+
+    def get_platform_package(self, script_id: str, platform: str) -> Optional[PlatformPackage]:
+        sid = f"{script_id}_{platform}"
+        return self._load_one("platform_packages", sid, PlatformPackage)
+
+    def get_or_create_platform_package(self, script_id: str, platform: str) -> PlatformPackage:
+        pkg = self.get_platform_package(script_id, platform)
+        if pkg is None:
+            pkg = PlatformPackage(script_id=script_id, platform=platform)
+            self.save_platform_package(pkg)
+        return pkg
+
+    def list_platform_packages(self, script_id: Optional[str] = None) -> List[PlatformPackage]:
+        pkgs = self._load_all("platform_packages", PlatformPackage)
+        if script_id:
+            pkgs = [p for p in pkgs if p.script_id == script_id]
+        return pkgs

@@ -14,6 +14,8 @@ from .commands.cmd_schedule import schedule
 from .commands.cmd_stats import stats
 from .commands.cmd_export import export
 from .commands.cmd_workflow import workflow
+from .commands.cmd_review import review, approve
+from .commands.cmd_dashboard import dashboard, board
 
 
 def _setup_encoding():
@@ -54,6 +56,10 @@ cli.add_command(stats)
 cli.add_command(export)
 cli.add_command(workflow)
 cli.add_command(workflow, name="plan")
+cli.add_command(review)
+cli.add_command(approve)
+cli.add_command(dashboard)
+cli.add_command(dashboard, name="board")
 
 
 def main():

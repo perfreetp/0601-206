@@ -234,3 +234,91 @@ class Topic:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Topic":
         return cls(**data)
+
+
+REVIEW_ITEMS = ["script", "outline", "caption", "cover", "materials", "schedule"]
+
+
+@dataclass
+class ReviewItem:
+    name: str
+    status: str = "pending"
+    comment: str = ""
+    reviewed_at: str = ""
+    reviewer: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ReviewItem":
+        return cls(**data)
+
+
+@dataclass
+class Review:
+    script_id: str
+    items: List[ReviewItem] = field(default_factory=list)
+    overall_status: str = "pending"
+    notes: str = ""
+    created_at: str = field(default_factory=lambda: datetime.now().isoformat())
+    updated_at: str = field(default_factory=lambda: datetime.now().isoformat())
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["items"] = [i.to_dict() for i in self.items]
+        return d
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Review":
+        items = [ReviewItem.from_dict(i) for i in data.get("items", [])]
+        data = {**data, "items": items}
+        return cls(**data)
+
+    def ensure_items(self):
+        existing = {i.name for i in self.items}
+        for name in REVIEW_ITEMS:
+            if name not in existing:
+                self.items.append(ReviewItem(name=name))
+
+    def is_fully_approved(self) -> bool:
+        return all(i.status == "approved" for i in self.items)
+
+    def pending_items(self) -> List[str]:
+        return [i.name for i in self.items if i.status != "approved"]
+
+
+@dataclass
+class PlatformMaterial:
+    material_id: str
+    usage: str = "required"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "PlatformMaterial":
+        return cls(**data)
+
+
+@dataclass
+class PlatformPackage:
+    script_id: str
+    platform: str
+    title: str = ""
+    description: str = ""
+    tags: List[str] = field(default_factory=list)
+    caption_file: str = ""
+    materials: List[PlatformMaterial] = field(default_factory=list)
+    notes: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["materials"] = [m.to_dict() for m in self.materials]
+        return d
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "PlatformPackage":
+        materials = [PlatformMaterial.from_dict(m) for m in data.get("materials", [])]
+        data = {**data, "materials": materials}
+        return cls(**data)
